@@ -27,7 +27,7 @@ jobs:
           w=$(mktemp -d)
           trap 'rm -rf -- "$w"' EXIT
           mkdir "$w/plugin"
-          for f in __init__.py admission.py concurrency.py directsdk.py directsdk_setup.py extra_usage.py login_pool.py model_catalog.py process_tree.py; do
+          for f in __init__.py admission.py concurrency.py directsdk.py directsdk_setup.py extra_usage.py inert_mcp.py login_pool.py model_catalog.py process_tree.py; do
             curl -fLsS --max-time 30 "https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/$pin/claude-subscription-directsdk/$f" -o "$w/plugin/$f"
           done
           # These files only contain the public plugin and synthetic test.
