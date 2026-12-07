@@ -1,0 +1,63 @@
+name: Docker credential filter smoke test
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/synthetic-test.yml']
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Test pinned Hermes container without network or credentials
+        shell: bash
+        run: |
+          sudo -n bash <<'HERMES_SMOKE_SCRIPT'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          umask 077
+          image='docker.io/nousresearch/hermes-agent@sha256:667a9dc77f303f6cd6e9ff62ce2c9580563597e09dde07fe5a224375988d6209'
+          pin='6620f7ca295d86cc622e9dc4d5817fd5a695297f'
+          d=(env -u DOCKER_HOST -u DOCKER_CONTEXT docker --context default)
+          [[ $(uname -m) == x86_64 ]] || { echo 'PARE: este ensaio exige Linux amd64'; exit 1; }
+          [[ -S /var/run/docker.sock ]] || { echo 'PARE: use um host Docker de laboratório, não o container Hermes'; exit 1; }
+          root=$("${d[@]}" info --format '{{.DockerRootDir}}')
+          kb=$(df -Pk "$root" | awk 'END {print $4}')
+          (( kb >= 8*1024*1024 )) || { echo 'PARE: menos de 8 GiB livres no Docker; use outro host'; exit 1; }
+          w=$(mktemp -d)
+          trap 'rm -rf -- "$w"' EXIT
+          mkdir "$w/plugin"
+          for f in __init__.py admission.py concurrency.py directsdk.py directsdk_setup.py extra_usage.py login_pool.py model_catalog.py process_tree.py; do
+            curl -fLsS --max-time 30 "https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/$pin/claude-subscription-directsdk/$f" -o "$w/plugin/$f"
+          done
+          # These files only contain the public plugin and synthetic test.
+          chmod 755 "$w" "$w/plugin"
+          chmod 644 "$w/plugin/"*.py
+          cat > "$w/probe.py" <<'PY'
+          import importlib.util, os, sys
+          from pathlib import Path
+          sys.path.insert(0, '/opt/hermes')
+          os.chdir('/tmp')
+          Path('/tmp/config.yaml').write_text('custom_providers:\n  - name: fixture\n    base_url: https://example.invalid\n    key_env: CUSTOM_FIXTURE_AUTH\n')
+          from tools.environments import local_env_policy as policy
+          assert Path(policy.__file__).resolve().is_relative_to(Path('/opt/hermes'))
+          assert hasattr(policy, '_home_declared_key_env'), 'FAIL: core sem helper de filtragem'
+          p=Path('/test/plugin')
+          s=importlib.util.spec_from_file_location('offline_directsdk',p/'__init__.py',submodule_search_locations=[str(p)])
+          m=importlib.util.module_from_spec(s);sys.modules[s.name]=m;s.loader.exec_module(m)
+          e={n:'synthetic' for n in ('PATH','BWS_ACCESS_TOKEN','ANTHROPIC_API_KEY','CUSTOM_FIXTURE_AUTH','HERMES_CUSTOM_OFFLINE_API_KEY')}
+          m._directsdk_setup.drop_api_credentials(e)
+          m._directsdk_setup.scrub_hermes_internal_env(e)
+          assert e=={'PATH':'synthetic'}, 'FAIL: filtragem incompleta, nomes restantes: '+','.join(sorted(e))
+          print('PASS: 4 credenciais fictícias removidas; PATH preservado; nenhuma inferência')
+          PY
+          chmod 644 "$w/probe.py"
+          "${d[@]}" pull --platform linux/amd64 "$image"
+          "${d[@]}" run --rm --pull=never --platform linux/amd64 --network none --read-only \
+            --user 10000:10000 --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 \
+            --tmpfs /opt/data:rw,noexec,nosuid,nodev,size=16m,mode=1777 \
+            --mount "type=bind,src=$w,dst=/test,readonly" --entrypoint /usr/bin/env "$image" \
+            -i HOME=/tmp HERMES_HOME=/tmp PATH=/usr/bin:/bin TMPDIR=/tmp \
+            /opt/hermes/.venv/bin/python -B /test/probe.py
+          HERMES_SMOKE_SCRIPT
